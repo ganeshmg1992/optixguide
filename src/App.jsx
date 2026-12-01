@@ -42,7 +42,7 @@ const STORAGE_KEYS = {
   JOURNAL: 'optixguide_journal_v1',
 };
 
-const LIVE_PROXY_BASE = 'http://localhost:4000';
+const LIVE_PROXY_BASE = import.meta.env.VITE_PROXY_URL || 'http://localhost:4000';
 
 // Check if NSE/BSE is currently in live trading hours (Mon–Fri, 09:15–15:30 IST)
 function isNseMarketOpen() {
