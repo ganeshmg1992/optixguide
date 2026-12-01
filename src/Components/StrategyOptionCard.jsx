@@ -1,4 +1,4 @@
-// src/components/StrategyOptionCard.jsx
+// src/Components/StrategyOptionCard.jsx
 import React, { useState, useMemo } from 'react';
 import {
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   Info,
   Wrench,
   Activity,
+  Calendar,
 } from 'lucide-react';
 import { CREATOR_INFO, evaluateStrategyMetrics } from '../config/rulesConfig';
 
@@ -27,6 +28,8 @@ export default function StrategyOptionCard({
   indexObj,
   market = { spot: 24350, ema: 24300, adx: 18, vix: 14 },
   account = { capital: 500000, maxDrawdownPct: 4 },
+  manualExpiryId = 'AUTO',
+  presetId = 'BALANCED',
   cooldownActive = false,
   shareUrl = typeof window !== 'undefined' ? window.location.href : '',
 }) {
@@ -41,21 +44,59 @@ export default function StrategyOptionCard({
     hardStopAlert: false,
   });
 
+  const activeExpiryId = manualExpiryId || market.manualExpiryId || 'AUTO';
+  const activePresetId = presetId || market.presetId || 'BALANCED';
+
   const metrics = useMemo(
-    () => evaluateStrategyMetrics(strategy, indexObj, market, account, multiplier),
-    [strategy, indexObj, market, account, multiplier]
+    () =>
+      evaluateStrategyMetrics(
+        strategy,
+        indexObj,
+        market,
+        account,
+        multiplier,
+        activeExpiryId,
+        activePresetId
+      ),
+    [strategy, indexObj, market, account, multiplier, activeExpiryId, activePresetId]
   );
 
   // Auto-Fit Multiplier respecting Account Max Capital & Tilt Guard Cooldown Mode
   const handleAutoFitCapital = () => {
-    const singleUnitMetrics = evaluateStrategyMetrics(strategy, indexObj, market, account, 1);
+    const singleUnitMetrics = evaluateStrategyMetrics(
+      strategy,
+      indexObj,
+      market,
+      account,
+      1,
+      activeExpiryId,
+      activePresetId
+    );
     const maxBudget = account.capital * 0.85; // Keep 15% cash reserve
-    let fitMult = Math.max(1, Math.floor(maxBudget / Math.max(1, singleUnitMetrics.totalFundsRequired)));
+    let fitMult = Math.max(
+      1,
+      Math.floor(maxBudget / Math.max(1, singleUnitMetrics.totalFundsRequired))
+    );
     if (cooldownActive) {
       fitMult = Math.max(1, Math.floor(fitMult / 2));
     }
     setMultiplier(Math.min(50, fitMult));
   };
+
+  // Resolved Expiry Display Summary for Builder Header
+  const resolvedExp = metrics.resolvedExpiries;
+  const isMultiExpiry =
+    resolvedExp?.primary &&
+    resolvedExp?.far &&
+    resolvedExp.primary.id !== resolvedExp.far.id;
+
+  const expiryBadgeText = useMemo(() => {
+    if (!resolvedExp?.primary) return null;
+    if (isMultiExpiry) {
+      return `Near: ${resolvedExp.primary.shortDate} (${resolvedExp.primary.dte}d) | Far: ${resolvedExp.far.shortDate} (${resolvedExp.far.dte}d)`;
+    }
+    return `Expiry: ${resolvedExp.primary.dateStr} (${resolvedExp.primary.type} • ${resolvedExp.primary.dte} DTE)`;
+  }, [resolvedExp, isMultiExpiry]);
 
   // Simulated Spot Move Status
   const simulatedSpot = market.spot + spotMovePts;
@@ -92,9 +133,10 @@ export default function StrategyOptionCard({
       .join('\n');
 
   const handleCopyLegs = () => {
+    const expSummary = expiryBadgeText ? ` | ${expiryBadgeText}` : '';
     const text = `${strategy.name} [${indexObj.code} | ${multiplier}x = ${
       indexObj.lotSize * multiplier
-    } Qty]\n${formatLegsText()}\nNet ${metrics.isCredit ? 'Credit' : 'Debit'}: ₹${Math.abs(
+    } Qty${expSummary}]\n${formatLegsText()}\nNet ${metrics.isCredit ? 'Credit' : 'Debit'}: ₹${Math.abs(
       metrics.netCashflow
     ).toLocaleString('en-IN')} | Est FY27 Taxes: ₹${metrics.taxes.totalCharges}\n${
       CREATOR_INFO.creditLine
@@ -109,6 +151,7 @@ export default function StrategyOptionCard({
       `*OptixGuide Trade Card (#${rank} Match)*\n` +
       `Index: *${indexObj.code}* (Spot: ${market.spot} | VIX: ${market.vix} | ADX: ${market.adx})\n` +
       `Strategy: *${strategy.name}*\n` +
+      (expiryBadgeText ? `${expiryBadgeText} [${resolvedExp?.mode || 'AUTO'}]\n` : '') +
       `Multiplier: *${multiplier}x* (${indexObj.lotSize * multiplier} Qty)\n\n` +
       `*Legs:*\n${formatLegsText()}\n\n` +
       `Margin Req: ₹${metrics.spanExposureMargin.toLocaleString('en-IN')}\n` +
@@ -145,7 +188,10 @@ export default function StrategyOptionCard({
     const polyPoints = pts.map((p) => `${toX(p.delta).toFixed(1)},${toY(p.pnl).toFixed(1)}`).join(' ');
 
     return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-44 bg-slate-950 rounded-lg border border-slate-800">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-44 bg-slate-950 rounded-lg border border-slate-800"
+      >
         {/* Zero Line */}
         <line
           x1={padX}
@@ -264,9 +310,18 @@ export default function StrategyOptionCard({
               <span className="text-xs font-semibold text-emerald-400">
                 Fit Score: {Math.min(99, strategy.score)}% • Win Est: {strategy.winRateEst}
               </span>
+              {expiryBadgeText && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/35">
+                  <Calendar className="w-3 h-3 text-blue-400" />
+                  <span>{expiryBadgeText}</span>
+                  <span className="text-[10px] uppercase opacity-75">
+                    [{resolvedExp?.mode === 'MANUAL' ? 'Manual' : 'Auto'}]
+                  </span>
+                </span>
+              )}
               {strategy.expiryAdaptive && indexObj.expiryType === 'MONTHLY_ONLY' && (
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                  Auto-Adapted: Front/Next Month
+                  Monthly-Only Adapted
                 </span>
               )}
             </div>
@@ -322,7 +377,7 @@ export default function StrategyOptionCard({
               key={i}
               className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-950/80 border border-slate-800/90 text-xs"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span
                   className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
                     leg.side === 'BUY'
@@ -335,7 +390,9 @@ export default function StrategyOptionCard({
                 <span className="font-semibold text-slate-100">
                   {leg.strike} {leg.type}
                 </span>
-                <span className="text-slate-400">({leg.expiry})</span>
+                <span className="text-emerald-300/90 font-medium">
+                  ({leg.expiry}{leg.dte != null ? ` • ${leg.dte}d` : ''})
+                </span>
               </div>
               <span className="font-mono font-semibold text-slate-200">₹{leg.premium}</span>
             </div>

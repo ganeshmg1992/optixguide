@@ -31,6 +31,7 @@ import {
   INDICES,
   FRAMEWORK_PRESETS,
   STRATEGIES,
+  getIndexExpiries,
   evaluateRegime,
   diagnoseMidTrade,
 } from './config/rulesConfig';
@@ -43,6 +44,19 @@ const STORAGE_KEYS = {
 };
 
 const LIVE_PROXY_BASE = import.meta.env.VITE_PROXY_URL || 'http://localhost:4000';
+
+// Format current time in Indian Standard Time (Asia/Kolkata)
+function formatNowIst() {
+  return (
+    new Date().toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    }) + ' IST'
+  );
+}
 
 // Check if NSE/BSE is currently in live trading hours (Mon–Fri, 09:15–15:30 IST)
 function isNseMarketOpen() {
@@ -128,9 +142,17 @@ export default function App() {
     const initialTerm =
       params.get('term') || inferTermStructure(initialVix, 0, initialEvent);
 
+    // Validate saved/URL expiry against active expiries for the selected index
+    const validExpiries = getIndexExpiries(idxCode);
+    const candidateExpiry = params.get('exp') || saved.selectedExpiry || 'AUTO';
+    const isValidExpiry =
+      candidateExpiry === 'AUTO' ||
+      validExpiries.some((e) => e.id === candidateExpiry);
+
     return {
       selectedIndex: idxCode,
       presetId: params.get('preset') || saved.presetId || 'BALANCED',
+      selectedExpiry: isValidExpiry ? candidateExpiry : 'AUTO',
       spot: Number(params.get('spot')) || saved.spot || idxDefaults.defaultSpot,
       ema: Number(params.get('ema')) || saved.ema || idxDefaults.defaultEma,
       adx: Number(params.get('adx')) || saved.adx || 18.5,
@@ -147,6 +169,7 @@ export default function App() {
 
   const [selectedIndex, setSelectedIndex] = useState(initial.selectedIndex);
   const [presetId, setPresetId] = useState(initial.presetId);
+  const [selectedExpiry, setSelectedExpiry] = useState(initial.selectedExpiry);
   const [spot, setSpot] = useState(initial.spot);
   const [ema, setEma] = useState(initial.ema);
   const [adx, setAdx] = useState(initial.adx);
@@ -228,6 +251,12 @@ export default function App() {
     notes: '',
   });
 
+  // Active NSE/BSE exchange expiries for the selected index
+  const availableExpiries = useMemo(
+    () => getIndexExpiries(selectedIndex),
+    [selectedIndex]
+  );
+
   // Persist inputs to localStorage
   useEffect(() => {
     localStorage.setItem(
@@ -235,6 +264,7 @@ export default function App() {
       JSON.stringify({
         selectedIndex,
         presetId,
+        selectedExpiry,
         spot,
         ema,
         adx,
@@ -249,6 +279,7 @@ export default function App() {
   }, [
     selectedIndex,
     presetId,
+    selectedExpiry,
     spot,
     ema,
     adx,
@@ -310,19 +341,12 @@ export default function App() {
 
       const openNow = isNseMarketOpen();
       setMarketOpen(openNow);
-      const syncIst = new Date().toLocaleTimeString('en-IN', {
-  timeZone: 'Asia/Kolkata',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: true,
-}) + ' IST';
-
-setLiveStatus(
-  openNow
-    ? `Live sync @ ${syncIst}`
-    : `Closing data synced @ ${syncIst}`
-);
+      const syncIst = formatNowIst();
+      setLiveStatus(
+        openNow
+          ? `Live sync @ ${syncIst}`
+          : `Closing data synced @ ${syncIst}`
+      );
     } catch {
       setLiveStatus('Offline mode (run node server.js for live feed)');
     } finally {
@@ -348,19 +372,21 @@ setLiveStatus(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Switch index pill (from Stage 1 or Top Ticker) and sync data
+  // Switch index pill (from Stage 1 or Top Ticker) and sync data + reset expiry to Auto
   const handleSelectIndex = (code) => {
     setSelectedIndex(code);
+    setSelectedExpiry('AUTO');
     const cached = tickerData?.indices?.[code];
     if (cached && !cached.error) {
       setSpot(cached.spot);
       setEma(cached.ema);
       setAdx(cached.adx);
       setVix(cached.vix);
+      const syncIst = formatNowIst();
       setLiveStatus(
         isNseMarketOpen()
-          ? `Live sync @ ${cached.updatedAt}`
-          : `Closing data synced @ ${cached.updatedAt}`
+          ? `Live sync @ ${syncIst}`
+          : `Closing data synced @ ${syncIst}`
       );
     } else {
       const nextIdx = INDICES[code];
@@ -382,9 +408,20 @@ setLiveStatus(
       term: termStructure,
       event: eventStatus,
       preset: presetId,
+      exp: selectedExpiry,
     });
     return `${base}?${q.toString()}`;
-  }, [selectedIndex, spot, ema, adx, vix, termStructure, eventStatus, presetId]);
+  }, [
+    selectedIndex,
+    spot,
+    ema,
+    adx,
+    vix,
+    termStructure,
+    eventStatus,
+    presetId,
+    selectedExpiry,
+  ]);
 
   const handleCopyShareLink = () => {
     const payload = `${shareUrl}\n${CREATOR_INFO.creditLine}`;
@@ -425,8 +462,10 @@ setLiveStatus(
       vix: Number(vix) || 14,
       termStructure,
       eventStatus,
+      manualExpiryId: selectedExpiry,
+      presetId,
     }),
-    [spot, ema, adx, vix, termStructure, eventStatus, indexObj]
+    [spot, ema, adx, vix, termStructure, eventStatus, selectedExpiry, presetId, indexObj]
   );
 
   const accountData = useMemo(
@@ -818,7 +857,7 @@ setLiveStatus(
               </div>
 
               {/* Framework Preset Selector */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 {presetList.map((preset) => {
                   const id = preset.id || preset.code;
                   const active = presetId === id;
@@ -834,7 +873,7 @@ setLiveStatus(
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold">{preset.name || id}</span>
+                        <span className="text-xs font-bold">{preset.label || preset.name || id}</span>
                         {active && <Sparkles className="w-3.5 h-3.5 text-blue-400" />}
                       </div>
                       {preset.description && (
@@ -913,12 +952,12 @@ setLiveStatus(
               </div>
             </section>
 
-            {/* STAGE 2: Market Regime Inputs (Auto-Synced + Smart Macro Prefill) */}
+            {/* STAGE 2: Market Regime Inputs (Auto-Synced + Smart Macro Prefill + Expiry Selector) */}
             <section className="bg-slate-900/85 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-blue-400">
-                    Stage 2 • Live Telemetry &amp; Volatility Filter
+                    Stage 2 • Live Telemetry, Volatility &amp; Contract Expiry
                   </span>
                   <h2 className="text-base sm:text-lg font-bold text-white">
                     Market Regime Inputs ({selectedIndex})
@@ -957,7 +996,7 @@ setLiveStatus(
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">Spot Price</label>
                   <input
@@ -995,6 +1034,28 @@ setLiveStatus(
                     onChange={(e) => setVix(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
                   />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Contract Expiry{' '}
+                    <span className="text-emerald-400">
+                      ({selectedExpiry === 'AUTO' ? 'Auto' : 'Manual'})
+                    </span>
+                  </label>
+                  <select
+                    value={selectedExpiry}
+                    onChange={(e) => setSelectedExpiry(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
+                  >
+                    <option value="AUTO">
+                      Auto (Strategy Optimal • {availableExpiries[0]?.shortDate || 'Front'})
+                    </option>
+                    {availableExpiries.map((exp) => (
+                      <option key={exp.id} value={exp.id}>
+                        {exp.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
@@ -1048,13 +1109,13 @@ setLiveStatus(
                       Stage 3 • Regime Diagnosis
                     </span>
                     <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      {regime?.label || regime?.regime || 'ACTIVE REGIME'}
+                      {regime?.label || regime?.regime || `EDGE SCORE ${regime?.edgeScore}/100`}
                     </span>
                   </div>
                   <p className="text-xs sm:text-sm text-slate-300">
                     {regime?.summary ||
                       regime?.description ||
-                      'Matched option structures calibrated to current volatility, trend strength, and capital governance.'}
+                      `Matched option structures calibrated to ${indexObj.name} (${indexObj.expiryRule}), volatility, and capital governance.`}
                   </p>
                 </div>
                 {Number(spot) >= Number(ema) ? (
@@ -1077,6 +1138,8 @@ setLiveStatus(
                     indexObj={indexObj}
                     market={marketData}
                     account={accountData}
+                    manualExpiryId={selectedExpiry}
+                    presetId={presetId}
                     cooldownActive={tiltMetrics.cooldownActive}
                     shareUrl={shareUrl}
                   />
@@ -1185,18 +1248,21 @@ setLiveStatus(
             <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
               <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase">
                 <AlertOctagon className="w-4 h-4" />
-                <span>{repairDiagnosis?.status || 'Diagnostic Protocol'}</span>
+                <span>{repairDiagnosis?.severity || 'Diagnostic Protocol'}</span>
               </div>
               <p className="text-sm font-semibold text-white">
-                {repairDiagnosis?.action ||
-                  repairDiagnosis?.recommendation ||
-                  'Monitor tested strike buffer'}
+                {repairDiagnosis?.headline || 'Monitor tested strike buffer'}
               </p>
               <p className="text-xs text-slate-300 leading-relaxed">
-                {repairDiagnosis?.explanation ||
-                  repairDiagnosis?.details ||
-                  JSON.stringify(repairDiagnosis)}
+                {repairDiagnosis?.summary}
               </p>
+              {Array.isArray(repairDiagnosis?.steps) && (
+                <ul className="list-disc list-inside text-xs text-slate-300 space-y-1 pt-1">
+                  {repairDiagnosis.steps.map((step, i) => (
+                    <li key={i}>{step}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           </section>
         )}
@@ -1245,6 +1311,8 @@ setLiveStatus(
                   indexObj={indexObj}
                   market={marketData}
                   account={accountData}
+                  manualExpiryId={selectedExpiry}
+                  presetId={presetId}
                   cooldownActive={tiltMetrics.cooldownActive}
                   shareUrl={shareUrl}
                 />

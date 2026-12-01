@@ -1,5 +1,5 @@
 // src/config/rulesConfig.js
-// Centralized Configuration, 5 Indian Indices, 16-Strategy Matrix, FY27 Statutory Tax Engine & Mid-Trade Repair Doctor
+// Centralized Configuration, 5 Indian Indices, 16-Strategy Matrix, Exchange Expiry Engine, FY27 Statutory Tax Engine & Mid-Trade Repair Doctor
 
 export const CREATOR_INFO = {
   appName: 'OptixGuide',
@@ -19,6 +19,7 @@ export const INDICES = {
     lotSize: 65,
     strikeStep: 50,
     expiryType: 'WEEKLY_MONTHLY',
+    expiryWeekday: 2, // Tuesday
     expiryRule: 'Weekly Tue & Monthly',
     nearLegLabel: 'Current Weekly (Tue)',
     farLegLabel: 'Monthly Expiry',
@@ -33,6 +34,7 @@ export const INDICES = {
     lotSize: 20,
     strikeStep: 100,
     expiryType: 'WEEKLY_MONTHLY',
+    expiryWeekday: 4, // Thursday
     expiryRule: 'Weekly Thu & Monthly',
     nearLegLabel: 'Current Weekly (Thu)',
     farLegLabel: 'Monthly Expiry',
@@ -47,6 +49,7 @@ export const INDICES = {
     lotSize: 30,
     strikeStep: 100,
     expiryType: 'MONTHLY_ONLY',
+    expiryWeekday: 2, // Last Tuesday of month
     expiryRule: 'Monthly-Only (Auto-Adapted)',
     nearLegLabel: 'Front-Month Expiry',
     farLegLabel: 'Next-Month Expiry',
@@ -61,6 +64,7 @@ export const INDICES = {
     lotSize: 60,
     strikeStep: 50,
     expiryType: 'MONTHLY_ONLY',
+    expiryWeekday: 2, // Last Tuesday of month
     expiryRule: 'Monthly-Only (Auto-Adapted)',
     nearLegLabel: 'Front-Month Expiry',
     farLegLabel: 'Next-Month Expiry',
@@ -75,6 +79,7 @@ export const INDICES = {
     lotSize: 120,
     strikeStep: 25,
     expiryType: 'MONTHLY_ONLY',
+    expiryWeekday: 2, // Last Tuesday of month
     expiryRule: 'Monthly-Only (Auto-Adapted)',
     nearLegLabel: 'Front-Month Expiry',
     farLegLabel: 'Next-Month Expiry',
@@ -122,14 +127,224 @@ export const FRAMEWORK_PRESETS = [
 
 export const roundToStrike = (price, step) => Math.round(price / step) * step;
 
+// ============================================================================
+// EXCHANGE EXPIRY ENGINE (NSE Tuesday / BSE Thursday + SEBI Monthly-Only Rules)
+// ============================================================================
+
+const EXCHANGE_HOLIDAYS_2026 = new Set([
+  '2026-01-15', '2026-01-26', '2026-03-03', '2026-03-26',
+  '2026-03-31', '2026-04-03', '2026-04-14', '2026-05-01',
+  '2026-05-28', '2026-06-26', '2026-09-14', '2026-10-02',
+  '2026-10-20', '2026-11-10', '2026-11-24', '2026-12-25',
+]);
+
+function toIsoDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function adjustForHoliday(dateObj) {
+  const d = new Date(dateObj);
+  while (
+    d.getDay() === 0 ||
+    d.getDay() === 6 ||
+    EXCHANGE_HOLIDAYS_2026.has(toIsoDate(d))
+  ) {
+    d.setDate(d.getDate() - 1);
+  }
+  return d;
+}
+
+function getLastWeekdayOfMonth(year, month, weekday) {
+  const lastDay = new Date(year, month + 1, 0);
+  const diff = (lastDay.getDay() - weekday + 7) % 7;
+  lastDay.setDate(lastDay.getDate() - diff);
+  return adjustForHoliday(lastDay);
+}
+
 /**
- * FY27 Indian Options Statutory Charges Calculator (Entry + Default Exit)
- * - STT: 0.15% on option sell turnover (FY27 revised rate on sell side)
- * - Exchange Txn Charges: ~0.03503% (NSE options average)
- * - SEBI Turnover Fee: 0.0001% (₹10 per crore)
- * - Stamp Duty: 0.003% on buy side only (Entry buys + Exit buy-backs)
- * - Brokerage: ₹20 per executed order (simulated per leg)
- * - GST: 18% on (Brokerage + Exchange Txn + SEBI Fee)
+ * Generates active upcoming NSE (Tuesday) & BSE (Thursday) expiries per SEBI rules:
+ * - NIFTY (NSE): Weekly every Tuesday + Monthly last Tuesday
+ * - SENSEX (BSE): Weekly every Thursday + Monthly last Thursday
+ * - BANKNIFTY, FINNIFTY, MIDCPNIFTY (NSE): Monthly only (last Tuesday)
+ */
+export function getIndexExpiries(symbol = 'NIFTY') {
+  const idx = INDICES[symbol] || INDICES.NIFTY;
+  const targetDay = idx.expiryWeekday ?? (symbol === 'SENSEX' ? 4 : 2);
+  const hasWeekly = idx.expiryType === 'WEEKLY_MONTHLY';
+
+  const nowIst = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })
+  );
+  const afterClose =
+    nowIst.getHours() > 15 ||
+    (nowIst.getHours() === 15 && nowIst.getMinutes() >= 30);
+
+  const todayStart = new Date(
+    nowIst.getFullYear(),
+    nowIst.getMonth(),
+    nowIst.getDate()
+  );
+
+  const buildEntry = (dateObj, type) => {
+    const dte = Math.max(
+      0,
+      Math.round((dateObj - todayStart) / (1000 * 60 * 60 * 24))
+    );
+    const dateStr = dateObj.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    const shortDate = dateObj.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+    });
+    return {
+      id: toIsoDate(dateObj),
+      dateStr,
+      shortDate,
+      dte,
+      type, // 'Weekly' or 'Monthly'
+      label: `${dateStr} (${type} • ${dte} DTE)`,
+    };
+  };
+
+  const results = [];
+  const seen = new Set();
+
+  // 1. Weekly contracts (NIFTY & SENSEX only)
+  if (hasWeekly) {
+    let cursor = new Date(todayStart);
+    const daysUntil = (targetDay - cursor.getDay() + 7) % 7;
+    cursor.setDate(cursor.getDate() + daysUntil);
+
+    for (let i = 0; i < 5; i++) {
+      const adjusted = adjustForHoliday(cursor);
+      const isExpiredToday =
+        adjusted.getTime() === todayStart.getTime() && afterClose;
+      if (adjusted >= todayStart && !isExpiredToday) {
+        const monthLast = getLastWeekdayOfMonth(
+          adjusted.getFullYear(),
+          adjusted.getMonth(),
+          targetDay
+        );
+        const isMonthly = adjusted.getTime() === monthLast.getTime();
+        const entry = buildEntry(adjusted, isMonthly ? 'Monthly' : 'Weekly');
+        if (!seen.has(entry.id)) {
+          seen.add(entry.id);
+          results.push(entry);
+        }
+      }
+      cursor = new Date(cursor);
+      cursor.setDate(cursor.getDate() + 7);
+    }
+  }
+
+  // 2. Monthly contracts (current + next 2 months)
+  for (let m = 0; m < 3; m++) {
+    const mDate = getLastWeekdayOfMonth(
+      todayStart.getFullYear(),
+      todayStart.getMonth() + m,
+      targetDay
+    );
+    const isExpiredToday =
+      mDate.getTime() === todayStart.getTime() && afterClose;
+    if (mDate >= todayStart && !isExpiredToday) {
+      const entry = buildEntry(mDate, 'Monthly');
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        results.push(entry);
+      }
+    }
+  }
+
+  return results.sort((a, b) => a.dte - b.dte);
+}
+
+/**
+ * Resolves optimal primary & far expiry dates automatically per strategy mechanics,
+ * or honors a manual expiry selection from the UI dropdown.
+ */
+export function resolveStrategyExpiries(
+  strategy,
+  indexCode = 'NIFTY',
+  manualExpiryId = 'AUTO',
+  presetId = 'BALANCED'
+) {
+  const expiries = getIndexExpiries(indexCode);
+  if (!expiries.length) {
+    return { primary: null, far: null, mode: 'AUTO', allExpiries: [] };
+  }
+
+  const isMultiExpiry = Boolean(strategy?.expiryAdaptive);
+  const monthlyExpiries = expiries.filter((e) => e.type === 'Monthly');
+
+  // 1. User manually picked an explicit date in dropdown
+  if (manualExpiryId && manualExpiryId !== 'AUTO') {
+    const chosen = expiries.find((e) => e.id === manualExpiryId) || expiries[0];
+    const nextCycle =
+      expiries.find((e) => e.dte > chosen.dte) || expiries[expiries.length - 1];
+    return {
+      primary: chosen,
+      far: isMultiExpiry ? nextCycle : chosen,
+      mode: 'MANUAL',
+      allExpiries: expiries,
+    };
+  }
+
+  // 2. Automatic strategy-optimal selection
+  if (isMultiExpiry) {
+    // Calendars & Diagonals pair near weekly/front-month with monthly/next-month
+    const near = expiries[0];
+    const far =
+      monthlyExpiries.find((e) => e.dte > near.dte) ||
+      expiries[1] ||
+      expiries[0];
+    return { primary: near, far, mode: 'AUTO', allExpiries: expiries };
+  }
+
+  // Expiry/High-VIX or Iron Fly / Ratio / Batman prefer immediate front expiry (0-7 DTE)
+  if (
+    presetId === 'EXPIRY_HIGH_VIX' ||
+    ['ATM_IRON_FLY', 'BATMAN_STRATEGY', 'DIRECTIONAL_RATIO_1_2'].includes(
+      strategy?.id
+    )
+  ) {
+    return {
+      primary: expiries[0],
+      far: expiries[0],
+      mode: 'AUTO',
+      allExpiries: expiries,
+    };
+  }
+
+  // Bi-Weekly Iron Condor prefers 7-15 DTE sweet spot if weekly contracts exist
+  if (strategy?.id === 'BIWEEKLY_IRON_CONDOR') {
+    const biWeekly =
+      expiries.find((e) => e.dte >= 6 && e.dte <= 16) || expiries[0];
+    return { primary: biWeekly, far: biWeekly, mode: 'AUTO', allExpiries: expiries };
+  }
+
+  // Default for directional & income spreads: active front expiry
+  return {
+    primary: expiries[0],
+    far: monthlyExpiries[0] || expiries[0],
+    mode: 'AUTO',
+    allExpiries: expiries,
+  };
+}
+
+/**
+- FY27 Indian Options Statutory Charges Calculator (Entry + Default Exit)
+- - STT: 0.15% on option sell turnover (FY27 revised rate on sell side)
+- - Exchange Txn Charges: ~0.03503% (NSE options average)
+- - SEBI Turnover Fee: 0.0001% (₹10 per crore)
+- - Stamp Duty: 0.003% on buy side only (Entry buys + Exit buy-backs)
+- - Brokerage: ₹20 per executed order (simulated per leg)
+- - GST: 18% on (Brokerage + Exchange Txn + SEBI Fee)
  */
 export function calculateFY27StatutoryCharges(legs, lotSize, multiplier) {
   let entryBuyValue = 0;
@@ -188,7 +403,7 @@ export function calculateFY27StatutoryCharges(legs, lotSize, multiplier) {
 }
 
 /**
- * Complete 16-Strategy Matrix (9 Hedged Selling + 7 Hedged Buying)
+- Complete 16-Strategy Matrix (9 Hedged Selling + 7 Hedged Buying)
  */
 export const STRATEGIES = [
   // ================= HEDGED SELLING (9) =================
@@ -913,12 +1128,41 @@ export const STRATEGIES = [
 ];
 
 /**
- * Evaluate Strategy Financial Metrics, Payoff Curve & Margin Buffer
+- Evaluate Strategy Financial Metrics, Payoff Curve, Resolved Expiries & Margin Buffer
  */
-export function evaluateStrategyMetrics(strategy, indexObj, market, account, multiplier = 1) {
+export function evaluateStrategyMetrics(
+  strategy,
+  indexObj,
+  market,
+  account,
+  multiplier = 1,
+  manualExpiryId = 'AUTO',
+  presetId = 'BALANCED'
+) {
   const { spot, ema, vix } = market;
   const { capital } = account;
-  const legs = strategy.buildLegs(indexObj, spot, ema, vix);
+  const rawLegs = strategy.buildLegs(indexObj, spot, ema, vix);
+  const resolvedExpiries = resolveStrategyExpiries(
+    strategy,
+    indexObj.code,
+    manualExpiryId,
+    presetId
+  );
+
+  // Stamp concrete exchange expiry dates & DTE onto each leg
+  const legs = rawLegs.map((leg) => {
+    const isFarLeg = leg.expiry === 'Monthly' || leg.expiry === 'Next-Month';
+    const targetExp = isFarLeg ? resolvedExpiries.far : resolvedExpiries.primary;
+    return {
+      ...leg,
+      expiryCategory: leg.expiry,
+      expiry: targetExp ? `${targetExp.shortDate} (${targetExp.type})` : leg.expiry,
+      expiryDateStr: targetExp?.dateStr || leg.expiry,
+      expiryId: targetExp?.id || '',
+      dte: targetExp?.dte ?? null,
+    };
+  });
+
   const lotSize = indexObj.lotSize;
 
   let netPointsPerUnit = 0; // + = Net Credit, - = Net Debit
@@ -955,7 +1199,7 @@ export function evaluateStrategyMetrics(strategy, indexObj, market, account, mul
     return Math.round(totalPts * lotSize * multiplier - taxes.totalCharges);
   };
 
-  // Scan -1000 to +1000 pts around spot to compute Max Profit, Max Loss, and Tax-Adjusted Breakevens
+  // Scan -1200 to +1200 pts around spot to compute Max Profit, Max Loss, and Tax-Adjusted Breakevens
   let maxProfit = -Infinity;
   let maxLoss = Infinity;
   const scanStep = Math.max(10, Math.round(indexObj.strikeStep / 2));
@@ -985,6 +1229,7 @@ export function evaluateStrategyMetrics(strategy, indexObj, market, account, mul
 
   return {
     legs,
+    resolvedExpiries,
     netPointsPerUnit: Number(netPointsPerUnit.toFixed(1)),
     netCashflow,
     isCredit,
@@ -1002,7 +1247,7 @@ export function evaluateStrategyMetrics(strategy, indexObj, market, account, mul
 }
 
 /**
- * Regime Edge Score & Safety Gatekeeper
+- Regime Edge Score & Safety Gatekeeper
  */
 export function evaluateRegime(market, presetId) {
   const { spot, ema, adx, vix, termStructure, eventStatus } = market;
@@ -1050,7 +1295,7 @@ export function evaluateRegime(market, presetId) {
 }
 
 /**
- * Mid-Trade Repair Doctor Engine
+- Mid-Trade Repair Doctor Engine
  */
 export function diagnoseMidTrade({ indexCode, spot, shortCall, shortPut, hedgeCall, hedgePut, lots }) {
   const idx = INDICES[indexCode] || INDICES.NIFTY;
