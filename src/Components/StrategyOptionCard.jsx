@@ -161,7 +161,11 @@ export default function StrategyOptionCard({
     window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
   };
 
-  const sensibullBuilderUrl = `https://web.sensibull.com/option-strategy-builder?instrument_symbol=${indexObj.sensibullSymbol}`;
+  // Pass resolved primary expiry (YYYY-MM-DD) to Sensibull Builder URL
+  const primaryExpiryParam = resolvedExp?.primary?.id || '';
+  const sensibullBuilderUrl = `https://web.sensibull.com/option-strategy-builder?instrument_symbol=${
+    indexObj.sensibullSymbol
+  }${primaryExpiryParam ? `&expiry=${primaryExpiryParam}` : ''}`;
 
   // SVG Payoff Chart Generator
   const renderPayoffSvg = () => {
@@ -466,6 +470,10 @@ export default function StrategyOptionCard({
               href={sensibullBuilderUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={handleCopyLegs}
+              title={`Opens Sensibull for ${indexObj.sensibullSymbol} (${
+                resolvedExp?.primary?.dateStr || 'Next Expiry'
+              }) & copies legs to clipboard`}
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
             >
               <span>Open Sensibull Builder</span>
