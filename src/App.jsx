@@ -310,11 +310,19 @@ export default function App() {
 
       const openNow = isNseMarketOpen();
       setMarketOpen(openNow);
-      setLiveStatus(
-        openNow
-          ? `Live sync @ ${data.updatedAt}`
-          : `Closing data synced @ ${data.updatedAt}`
-      );
+      const syncIst = new Date().toLocaleTimeString('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: true,
+}) + ' IST';
+
+setLiveStatus(
+  openNow
+    ? `Live sync @ ${syncIst}`
+    : `Closing data synced @ ${syncIst}`
+);
     } catch {
       setLiveStatus('Offline mode (run node server.js for live feed)');
     } finally {
